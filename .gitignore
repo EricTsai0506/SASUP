@@ -1,0 +1,14 @@
+__pycache__/
+logs/
+edge_profile/
+chrome_profile/
+build/
+dist/
+smoke/
+*.spec
+*.zip
+license.key
+license.state
+private_key.pem
+issued.csv
+no_update.flag

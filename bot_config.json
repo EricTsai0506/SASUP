@@ -1,0 +1,19 @@
+{
+  "browser": {
+    "kind": "chrome",
+    "url": "https://www.sa-survivors.com/survivors/",
+    "port": 9229,
+    "chrome_path": "",
+    "edge_path": "",
+    "window_size": [
+      1280,
+      960
+    ],
+    "keep_focus": true
+  },
+  "update": {
+    "repo": "EricTsai0506/SASUP",
+    "token": "",
+    "check_on_start": true
+  }
+}
