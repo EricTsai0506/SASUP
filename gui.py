@@ -18,7 +18,7 @@ import updater
 import licensing
 
 APP_TITLE = 'SABOT'
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 DEFAULT_PORT = 9339          # RoBot 用的是 9229；兩個程式要用不同的連接埠才不會互相搶瀏覽器
 RO_PORT = 9229
 DISCORD_URL = 'https://discord.gg/HsUFaePnXF'
@@ -35,6 +35,9 @@ DEFAULT_CONFIG = {
         'edge_path': '',
         'window_size': [1280, 960],
         'keep_focus': True,
+    },
+    'auto': {
+        'again': False,
     },
     'update': {
         'repo': 'EricTsai0506/SASUP',
@@ -286,7 +289,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title('%s  v%s' % (APP_TITLE, VERSION))
-        root.geometry('540x600')
+        root.geometry('560x640')
         root.minsize(480, 460)
         self.q = queue.Queue()
         self.cfg = load_config()
@@ -295,6 +298,9 @@ class App:
         self.lic = None
         self.keeper = None
         self.bot = None
+        self.main_on = False
+        self.again_on = bool(self.cfg['auto'].get('again', False))
+        self.bot_starting = False
         self.opening = False
         self.updating = False
         self.build()
@@ -304,6 +310,8 @@ class App:
             root.after(2500, lambda: self.check_update(quiet=True))
         root.after(1500, self.verify_update)
         root.after(300, self.startup_license)
+        root.after(4000, self.auto_tick)
+        self.refresh_auto_ui()
 
     def build(self):
         fr = ttk.Frame(self.root, padding=12)
@@ -332,14 +340,19 @@ class App:
         ttk.Checkbutton(gf, text='切到其他視窗時不讓遊戲自己暫停', variable=self.keep_var,
                         command=self.on_keep_toggle).pack(anchor='w', pady=(8, 0))
 
-        qf = ttk.LabelFrame(fr, text='主線循環', padding=8)
+        qf = ttk.LabelFrame(fr, text='自動操作', padding=8)
         qf.pack(fill='x', pady=(10, 0))
-        self.quest_btn = ttk.Button(qf, text='▶ 開始主線', command=self.start_quest)
+        qrow = ttk.Frame(qf)
+        qrow.pack(fill='x')
+        self.quest_btn = ttk.Button(qrow, text='▶ 開始主線', command=self.start_quest)
         self.quest_btn.pack(side='left')
-        self.quest_stop_btn = ttk.Button(qf, text='■ 停止', command=self.stop_quest, state='disabled')
+        self.quest_stop_btn = ttk.Button(qrow, text='■ 停止', command=self.stop_quest, state='disabled')
         self.quest_stop_btn.pack(side='left', padx=8)
-        self.quest_status = ttk.Label(qf, text='未執行')
+        self.quest_status = ttk.Label(qrow, text='未執行')
         self.quest_status.pack(side='left', padx=4)
+        self.again_var = tk.BooleanVar(value=self.again_on)
+        ttk.Checkbutton(qf, text='每場遊戲結束時自動按「再來一局」（勾選時不回村莊）', variable=self.again_var,
+                        command=self.on_again_toggle).pack(anchor='w', pady=(8, 0))
 
         uf = ttk.LabelFrame(fr, text='線上更新（目前版本 v%s）' % VERSION, padding=8)
         uf.pack(fill='x', pady=(10, 0))
@@ -466,28 +479,63 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
-    # ----- 主線循環 -----
+    # ----- 自動操作：主線循環、每場結束按「再來一局」 -----
     def quest_running(self):
         return bool(self.bot and self.bot.is_alive())
 
-    def set_quest_ui(self, running):
+    def refresh_auto_ui(self):
         def f():
-            self.quest_btn.configure(state='disabled' if running else 'normal')
-            self.quest_stop_btn.configure(state='normal' if running else 'disabled')
-            self.quest_status.configure(text='● 執行中' if running else '未執行',
-                                        foreground='#1a7f37' if running else '')
+            alive = self.quest_running()
+            busy = self.main_on
+            self.quest_btn.configure(state='disabled' if busy else 'normal')
+            self.quest_stop_btn.configure(state='normal' if busy else 'disabled')
+            if self.main_on:
+                txt = '● 主線執行中' + ('（結束時按再來一局）' if self.again_on else '')
+            elif self.again_on and alive:
+                txt = '● 等每場結束按「再來一局」'
+            elif self.again_on:
+                txt = '等遊戲視窗開啟…'
+            else:
+                txt = '未執行'
+            self.quest_status.configure(text=txt, foreground='#1a7f37' if (alive or self.main_on) else '')
         self.root.after(0, f)
+
+    def _on_bot_done(self):
+        self.main_on = False
+        self.refresh_auto_ui()
+
+    def _on_main_stop(self):
+        self.main_on = False
+        self.refresh_auto_ui()
+
+    def _start_bot(self, port):
+        """（在背景執行緒呼叫）bot 還沒在跑就開一個；已經在跑就只更新開關"""
+        if self.quest_running():
+            self.bot.auto_again = self.again_on
+            if self.main_on and not self.bot.main_quest:
+                self.bot.start_main()
+            return True
+        try:
+            import sa_quest
+        except Exception as e:
+            self.add_log('自動操作載入失敗：%s' % e)
+            return False
+        self.bot = sa_quest.QuestBot(port, self.add_log, on_done=self._on_bot_done,
+                                     main_quest=self.main_on, auto_again=self.again_on,
+                                     on_main_stop=self._on_main_stop)
+        self.bot.start()
+        return True
 
     def start_quest(self):
         r = self.refresh_license()
         if not r.get('ok'):
             self.show_activate()
             return
-        if self.quest_running() or self.opening or self.updating:
+        if self.main_on or self.opening or self.updating:
             return
         self.opening = True
-        self.set_quest_ui(True)
-        b = self.cfg['browser']
+        self.main_on = True
+        self.refresh_auto_ui()
 
         def work():
             started = False
@@ -498,27 +546,63 @@ class App:
                 if fresh:
                     self.add_log('遊戲視窗剛開啟，請先登入並進到遊戲的城鎮畫面；主線循環會自己等')
                     time.sleep(3)
-                try:
-                    import sa_quest
-                except Exception as e:
-                    self.add_log('主線循環載入失敗：%s' % e)
-                    return
-                self.bot = sa_quest.QuestBot(port, self.add_log, on_done=lambda: self.set_quest_ui(False))
-                self.bot.start()
-                started = True
+                started = self._start_bot(port)
             except Exception as e:
                 self.add_log('主線循環啟動失敗：%s' % e)
             finally:
                 self.opening = False
                 if not started:
-                    self.set_quest_ui(False)
+                    self.main_on = False
+                self.refresh_auto_ui()
 
         threading.Thread(target=work, daemon=True).start()
 
     def stop_quest(self):
+        self.main_on = False
         if self.bot:
-            self.bot.stop()
-            self.add_log('停止主線循環…')
+            self.bot.main_quest = False
+            if not self.again_on:
+                self.bot.stop()
+            self.add_log('停止主線循環' + ('（仍會在每場結束時按「再來一局」）' if self.again_on else '…'))
+        self.refresh_auto_ui()
+
+    def on_again_toggle(self):
+        self.again_on = bool(self.again_var.get())
+        self.cfg['auto']['again'] = self.again_on
+        save_config(self.cfg)
+        if self.bot and self.bot.is_alive():
+            self.bot.auto_again = self.again_on
+            if not self.again_on and not self.main_on:
+                self.bot.stop()
+        if self.again_on:
+            self.add_log('已勾選：每場遊戲結束時自動按「再來一局」' + ('' if self.quest_running() else '（遊戲視窗開著時才會動作）'))
+        else:
+            self.add_log('已取消：每場結束不再自動按「再來一局」')
+        self.refresh_auto_ui()
+
+    def auto_tick(self):
+        """每 3 秒檢查一次：有勾「再來一局」、遊戲視窗開著、bot 沒在跑 → 開起來"""
+        try:
+            if (self.again_on and not self.quest_running() and not self.bot_starting
+                    and not self.opening and not self.updating and (self.lic or {}).get('ok')):
+                self.bot_starting = True
+                port = int(self.cfg['browser'].get('port', DEFAULT_PORT))
+
+                def work():
+                    try:
+                        if port_alive(port):
+                            self._start_bot(port)
+                            time.sleep(2)
+                    except Exception:
+                        pass
+                    finally:
+                        self.bot_starting = False
+                        self.refresh_auto_ui()
+
+                threading.Thread(target=work, daemon=True).start()
+        except Exception:
+            pass
+        self.root.after(3000, self.auto_tick)
 
     def start_keeper(self, port):
         if self.keeper and self.keeper.is_alive():
@@ -620,9 +704,12 @@ class App:
                 APP_TITLE, '有新版本 v%s（目前 v%s）\n\n%s\n\n要現在更新嗎？（設定、登入資料、序號都會保留，更新完會自動重開）'
                 % (info.get('version'), VERSION, notes)):
             return
-        if self.quest_running():
-            messagebox.showinfo(APP_TITLE, '主線循環正在執行中，請先按「停止」再更新。')
-            return
+        if self.quest_running():                     # 更新前先把自動操作停掉
+            self.main_on = False
+            self.updating = True
+            self.bot.stop()
+            self.bot.join(5)
+            self.updating = False
         if not updater.can_write():
             messagebox.showwarning(
                 APP_TITLE, '程式所在的資料夾不能寫入，沒辦法自動更新：\n%s\n\n'

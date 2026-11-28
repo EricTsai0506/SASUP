@@ -1,11 +1,15 @@
 """
-sa_quest.py — 主線循環（石器時代 倖存者）
+sa_quest.py — 自動操作（石器時代 倖存者）
 
-流程：
+兩種功能，可以各自開關：
+  main_quest  主線循環（流程見下）
+  auto_again  每場遊戲結束時自動按「再來一局」（勾選時不回村莊）
+
+主線循環的流程：
   城鎮：點左上角「主線 第N章 …」那一列
   劇情對話框：按左下角「跳過」
   主線畫面：「聽他說（接受委託）」→（對話跳過）→「出發去○○」
-  出發之後：等戰鬥結束，看到「返回村莊」就按，回到城鎮後再從頭來
+  出發之後：等戰鬥結束，結算畫面按「回到村莊」，回到城鎮後再從頭來
 
 做法：透過本機瀏覽器（Chrome / Edge）的遠端控制取得畫面 → 文字辨識 → 找到按鈕上的字再點。
 所有溝通都在本機（127.0.0.1），不在遊戲網頁裡執行任何程式碼。
@@ -163,8 +167,17 @@ def find_town_main_row(items):
 
 
 def find_return_village(items):
+    """結算畫面的「回到村莊」（也接受「返回村莊」）"""
     for it in items:
-        if _has(it.text, '返回村', '回村莊', '回村庄'):
+        if _has(it.text, '回到村', '返回村', '回村莊', '回村庄'):
+            return it
+    return None
+
+
+def find_again(items):
+    """結算畫面的「再來一局」"""
+    for it in items:
+        if 0.78 <= it.ry <= 0.97 and (_has(it.text, '再來一局', '再来一局') or re.search(r'再.{0,2}一局', it.text)):
             return it
     return None
 
@@ -179,11 +192,16 @@ def chapter_of(items):
 
 # ---------- 主程式 ----------
 class QuestBot(threading.Thread):
-    def __init__(self, port, log, on_done=None):
+    def __init__(self, port, log, on_done=None, main_quest=True, auto_again=False, on_main_stop=None):
         super().__init__(daemon=True)
         self.port = port
         self.log = log
         self.on_done = on_done
+        self.on_main_stop = on_main_stop
+        self.main_quest = main_quest      # 主線循環（可以在執行中開關）
+        self.auto_again = auto_again      # 每場結束自動按「再來一局」（可以在執行中開關）
+        self.again_count = 0
+        self.last_again = 0.0
         self.stop_flag = False
         self.page = None
         self.phase = 'idle'          # idle / battle
@@ -198,6 +216,26 @@ class QuestBot(threading.Thread):
 
     def stop(self):
         self.stop_flag = True
+
+    def start_main(self):
+        """執行中再打開主線循環"""
+        self.phase = 'idle'
+        self.main_idle_since = 0.0
+        self.same_click = 0
+        self.main_quest = True
+
+    def end_main(self, reason=''):
+        """主線循環自己停下來（卡住、沒有可按的按鈕…）；有勾「再來一局」的話程式繼續等每場結束"""
+        if reason:
+            self.log(reason)
+        self.main_quest = False
+        self.phase = 'idle'
+        self.same_click = 0
+        if self.on_main_stop:
+            try:
+                self.on_main_stop()
+            except Exception:
+                pass
 
     def note(self, text):
         """同一句話不要一直重複寫"""
@@ -239,7 +277,24 @@ class QuestBot(threading.Thread):
     def step(self, img, items):
         H, W = img.shape[:2]
 
-        # 1. 劇情對話框 → 跳過（任何時候都優先）
+        # 0. 每場結束自動按「再來一局」（有勾的話優先，不回村莊）
+        if self.auto_again:
+            ag = find_again(items)
+            if ag:
+                self.unknown_since = 0.0
+                if time.time() - self.last_again > 20:
+                    self.again_count += 1
+                    self.log('第 %d 場結束，按「再來一局」' % self.again_count)
+                self.last_again = time.time()
+                self.click_item(ag, '再來一局')
+                if self.main_quest:
+                    self.phase = 'battle'
+                    self.depart_t = time.time()
+                return 3.0
+        if not self.main_quest:
+            return 4.0                                       # 只等每場結束，其他都不碰（少看幾次畫面省 CPU）
+
+        # 1. 劇情對話框 → 跳過
         dlg = find_dialog(items)
         if dlg:
             self.click(W * 0.146, dlg.cy, '跳過')
@@ -281,18 +336,17 @@ class QuestBot(threading.Thread):
             if other:
                 self.note('主線畫面上有不認得的按鈕「%s」，先不點（請截圖回報）' % other.text)
             if time.time() - self.main_idle_since > 25:
-                self.log('主線畫面上沒有可以按的按鈕（可能這一章還不能接，或主線已經全部完成），主線循環停止')
-                self.stop_flag = True
+                self.end_main('主線畫面上沒有可以按的按鈕（可能這一章還不能接，或主線已經全部完成），主線循環停止')
             return 1.0
         self.main_idle_since = 0.0
 
-        # 3. 戰鬥結束 → 返回村莊
+        # 3. 戰鬥結束 → 回到村莊
         rv = find_return_village(items)
         if rv:
             self.unknown_since = 0.0
             if self.phase == 'battle':
                 self.log('戰鬥結束（出發後 %d 秒）' % int(time.time() - self.depart_t))
-            self.click_item(rv, '返回村莊')
+            self.click_item(rv, '回到村莊')
             self.phase = 'idle'
             return 2.0
 
@@ -320,15 +374,15 @@ class QuestBot(threading.Thread):
         try:
             self._run()
         except Exception as e:
-            self.log('主線循環發生錯誤：%s' % e)
+            self.log('自動操作發生錯誤：%s' % e)
         finally:
             try:
                 if self.page:
                     self.page.close()
             except Exception:
                 pass
-            self.log('主線循環已停止（共出發 %d 次，%d 分鐘）'
-                     % (self.departures, int((time.time() - self.t_start) / 60)))
+            self.log('自動操作已停止（主線出發 %d 次、再來一局 %d 次，共 %d 分鐘）'
+                     % (self.departures, self.again_count, int((time.time() - self.t_start) / 60)))
             if self.on_done:
                 try:
                     self.on_done()
@@ -336,7 +390,7 @@ class QuestBot(threading.Thread):
                     pass
 
     def _run(self):
-        self.log('主線循環：載入文字辨識…')
+        self.log('載入文字辨識…')
         engine = get_engine(self.log)
         import browser_cdp as bc
         self.page = bc.CdpPage(self.port, URL_HINT, log=self.log)
@@ -348,10 +402,12 @@ class QuestBot(threading.Thread):
             self.page.send('Emulation.setFocusEmulationEnabled', {'enabled': True})
         except Exception:
             pass
-        self.log('主線循環開始')
+        self.log('開始：%s' % '、'.join(n for n, on in (('主線循環', self.main_quest), ('每場結束按「再來一局」', self.auto_again)) if on))
         last_frame_id = None
         last_new = time.time()
         while not self.stop_flag:
+            if not (self.main_quest or self.auto_again):
+                return
             if getattr(self.page, '_closed', False):
                 self.log('和遊戲視窗的連線中斷了')
                 return
@@ -372,7 +428,13 @@ class QuestBot(threading.Thread):
             if self.stop_flag:
                 return
             if self.same_click >= 8:
-                self.log('同一個按鈕「%s」連按 8 次畫面都沒變，主線循環停止（請截圖回報）' % self.last_click[0])
-                return
+                what = self.last_click[0]
+                self.same_click = 0
+                if what == '再來一局':
+                    self.log('「再來一局」連按 8 次畫面都沒變，先等 1 分鐘（請截圖回報）')
+                    self.sleep(60)
+                    continue
+                self.end_main('同一個按鈕「%s」連按 8 次畫面都沒變，主線循環停止（請截圖回報）' % what)
+                continue
             wait = self.step(img, items)
             self.sleep(wait)
