@@ -53,7 +53,7 @@ SABOT 使用說明
   "browser"
      "url"          遊戲網址
      "kind"         用哪個瀏覽器："chrome" 或 "edge"
-     "port"         瀏覽器遠端控制用的本機連接埠（預設 9229）
+     "port"         瀏覽器遠端控制用的本機連接埠（預設 9339；不要設成 9229，那是 RoBot 用的）
      "chrome_path"  找不到 Chrome 時，填 chrome.exe 的完整路徑
      "edge_path"    找不到 Edge 時，填 msedge.exe 的完整路徑
      "window_size"  遊戲視窗大小
@@ -64,6 +64,8 @@ SABOT 使用說明
      "check_on_start" true = 開程式時自動檢查更新
 
 四、常見問題
+  * 和 RoBot 一起用：兩個程式各自開自己的遊戲視窗，可以同時開。
+    （v1.0.1 以前兩邊用同一個連接埠會互相搶；更新後請把舊的遊戲視窗全部關掉再重開一次）
   * 開不起來：錯誤會顯示在視窗並存到 logs\error.txt
   * exe 被防毒刪掉：把 SABOT 資料夾加入防毒排除清單
   * 更新沒有成功：把整個資料夾搬到桌面或 D:\ 再試，詳細記錄在 logs\update.log

@@ -18,7 +18,9 @@ import updater
 import licensing
 
 APP_TITLE = 'SABOT'
-VERSION = '1.0.1'
+VERSION = '1.0.2'
+DEFAULT_PORT = 9339          # RoBot 用的是 9229；兩個程式要用不同的連接埠才不會互相搶瀏覽器
+RO_PORT = 9229
 DISCORD_URL = 'https://discord.gg/HsUFaePnXF'
 BASE_DIR = updater.BASE_DIR
 CONFIG_PATH = os.path.join(BASE_DIR, 'bot_config.json')
@@ -27,7 +29,7 @@ NO_UPDATE = os.path.exists(os.path.join(BASE_DIR, 'no_update.flag'))
 DEFAULT_CONFIG = {
     'browser': {
         'url': 'https://www.sa-survivors.com/survivors/',
-        'port': 9229,
+        'port': DEFAULT_PORT,
         'kind': 'chrome',
         'chrome_path': '',
         'edge_path': '',
@@ -83,6 +85,14 @@ def load_config():
     # 舊版（RO）留下來的設定改用新的預設值
     if 'ro-survivors' in str(cfg['browser'].get('url') or '') or not cfg['browser'].get('url'):
         cfg['browser']['url'] = DEFAULT_CONFIG['browser']['url']
+    # 9229 是 RoBot 的連接埠：SABOT 改用自己的，兩個程式才能同時開
+    try:
+        port = int(cfg['browser'].get('port') or 0)
+    except (TypeError, ValueError):
+        port = 0
+    if port in (0, RO_PORT):
+        cfg['browser']['port'] = DEFAULT_PORT
+        cfg['_port_migrated'] = True
     repo = str(cfg['update'].get('repo') or '').strip()
     if not repo or repo.lower() == 'erictsai0506/rosup':
         cfg['update']['repo'] = DEFAULT_CONFIG['update']['repo']
@@ -172,7 +182,7 @@ def launch_browser(kind, exe, url, port, profile_dir, size, log):
         if port_alive(port):
             return True
         time.sleep(0.5)
-    log('%s 沒有回應，請關掉這個遊戲視窗後再試一次' % b['short'])
+    log('%s 沒有回應。請把已經開著的遊戲視窗全部關掉，再按一次' % b['short'])
     return False
 
 
@@ -181,7 +191,7 @@ def open_game_browser(cfg, log):
     bc = cfg['browser']
     kind = browser_kind(cfg)
     b = BROWSERS[kind]
-    port = int(bc.get('port', 9229))
+    port = int(bc.get('port', DEFAULT_PORT))
     fresh = not port_alive(port)
     exe = find_browser(kind, bc.get(b['path_key'], ''))
     size = bc.get('window_size') or [1280, 960]
@@ -280,6 +290,8 @@ class App:
         root.minsize(480, 460)
         self.q = queue.Queue()
         self.cfg = load_config()
+        if self.cfg.pop('_port_migrated', False):
+            save_config(self.cfg)
         self.lic = None
         self.keeper = None
         self.bot = None
@@ -518,7 +530,7 @@ class App:
         keep = bool(self.keep_var.get())
         self.cfg['browser']['keep_focus'] = keep
         save_config(self.cfg)
-        port = int(self.cfg['browser'].get('port', 9229))
+        port = int(self.cfg['browser'].get('port', DEFAULT_PORT))
         if keep:
             if (self.lic or {}).get('ok'):
                 threading.Thread(target=lambda: port_alive(port) and self.start_keeper(port), daemon=True).start()
