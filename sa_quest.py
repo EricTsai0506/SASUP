@@ -398,10 +398,9 @@ class QuestBot(threading.Thread):
             self.page.frame_interval = 0.4
         except Exception:
             pass
-        try:
-            self.page.send('Emulation.setFocusEmulationEnabled', {'enabled': True})
-        except Exception:
-            pass
+        # 注意：這裡不能自己對瀏覽器下「保持焦點」。瀏覽器的規則是：下過這個設定的連線一中斷，
+        # 整個分頁的保持焦點就被取消，連介面那邊（gui.FocusKeeper）設的也一起失效。
+        # 保持焦點一律交給 gui.FocusKeeper 那一條連線負責。
         self.log('開始：%s' % '、'.join(n for n, on in (('主線循環', self.main_quest), ('每場結束按「再來一局」', self.auto_again)) if on))
         last_frame_id = None
         last_new = time.time()

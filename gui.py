@@ -18,7 +18,7 @@ import updater
 import licensing
 
 APP_TITLE = 'SABOT'
-VERSION = '1.0.3'
+VERSION = '1.0.4'
 DEFAULT_PORT = 9339          # RoBot 用的是 9229；兩個程式要用不同的連接埠才不會互相搶瀏覽器
 RO_PORT = 9229
 DISCORD_URL = 'https://discord.gg/HsUFaePnXF'
@@ -236,10 +236,15 @@ class FocusKeeper(threading.Thread):
             ws.send(json.dumps({'id': 2, 'method': 'Page.setWebLifecycleState',
                                 'params': {'state': 'active'}}))
             ws.settimeout(3)
+            n = 10
             while not self.stop_flag:
                 try:
                     msg = ws.recv()
                 except websocket.WebSocketTimeoutException:
+                    # 每 3 秒再下一次：別的連線（例如自動操作）中斷時瀏覽器可能把設定取消，補回來
+                    n += 1
+                    ws.send(json.dumps({'id': n, 'method': 'Emulation.setFocusEmulationEnabled',
+                                        'params': {'enabled': True}}))
                     continue
                 if not msg:
                     break
@@ -581,18 +586,26 @@ class App:
         self.refresh_auto_ui()
 
     def auto_tick(self):
-        """每 3 秒檢查一次：有勾「再來一局」、遊戲視窗開著、bot 沒在跑 → 開起來"""
+        """每 3 秒檢查一次，遊戲視窗開著的時候：
+        ・有勾「不讓遊戲自己暫停」但保持焦點沒在跑 → 開起來
+        ・有勾「再來一局」但自動操作沒在跑 → 開起來"""
         try:
-            if (self.again_on and not self.quest_running() and not self.bot_starting
-                    and not self.opening and not self.updating and (self.lic or {}).get('ok')):
+            lic_ok = bool((self.lic or {}).get('ok'))
+            idle = not self.bot_starting and not self.opening and not self.updating
+            need_bot = self.again_on and not self.quest_running()
+            need_keeper = bool(self.cfg['browser'].get('keep_focus', True)) and not (self.keeper and self.keeper.is_alive())
+            if lic_ok and idle and (need_bot or need_keeper):
                 self.bot_starting = True
                 port = int(self.cfg['browser'].get('port', DEFAULT_PORT))
 
                 def work():
                     try:
                         if port_alive(port):
-                            self._start_bot(port)
-                            time.sleep(2)
+                            if need_keeper:
+                                self.start_keeper(port)
+                            if need_bot:
+                                self._start_bot(port)
+                                time.sleep(2)
                     except Exception:
                         pass
                     finally:
