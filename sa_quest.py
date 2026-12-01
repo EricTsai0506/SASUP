@@ -3,7 +3,7 @@ sa_quest.py — 自動操作（石器時代 倖存者）
 
 兩種功能，可以各自開關：
   main_quest  主線循環（流程見下）
-  auto_again  每場遊戲結束時自動按「再來一局」（勾選時不回村莊）
+  auto_again  每場遊戲結束時自動按「再來一局」或「再打一次」（勾選時不回村莊）
 
 主線循環的流程：
   城鎮：點左上角「主線 第N章 …」那一列
@@ -177,9 +177,21 @@ def find_return_village(items):
 
 
 def find_again(items):
-    """結算畫面的「再來一局」"""
+    """結算畫面的「再來一局」或「再打一次」。
+    注意主線畫面有一顆「再聽一次」，字很像，不能按到：只認有「局」或「打」的，而且主線畫面上一律不按"""
+    if is_main_screen(items):
+        return None
     for it in items:
-        if 0.78 <= it.ry <= 0.97 and (_has(it.text, '再來一局', '再来一局') or re.search(r'再.{0,2}一局', it.text)):
+        if not (0.80 <= it.ry <= 0.97):
+            continue
+        t = it.text
+        if _has(t, '聽', '听'):
+            continue
+        if (_has(t, '再來一局', '再来一局', '再打一次') or re.search(r'再.{0,2}一局', t)
+                or re.search(r'再打.{0,2}次', t) or re.search(r'打一次', t)):
+            return it
+        # 辨識有時會漏掉「打」字只剩「再一次」：位置夠低（結算畫面的按鈕列）才算
+        if it.ry >= 0.84 and re.search(r'再.{0,2}一次', t):
             return it
     return None
 
@@ -283,12 +295,13 @@ class QuestBot(threading.Thread):
         if self.auto_again:
             ag = find_again(items)
             if ag:
+                name = '再來一局' if '局' in ag.text else '再打一次'
                 self.unknown_since = 0.0
                 if time.time() - self.last_again > 20:
                     self.again_count += 1
-                    self.log('第 %d 場結束，按「再來一局」' % self.again_count)
+                    self.log('第 %d 場結束，按「%s」' % (self.again_count, name))
                 self.last_again = time.time()
-                self.click_item(ag, '再來一局')
+                self.click_item(ag, name)
                 if self.main_quest:
                     self.phase = 'battle'
                     self.depart_t = time.time()
@@ -431,8 +444,8 @@ class QuestBot(threading.Thread):
             if self.same_click >= 8:
                 what = self.last_click[0]
                 self.same_click = 0
-                if what == '再來一局':
-                    self.log('「再來一局」連按 8 次畫面都沒變，先等 1 分鐘（請截圖回報）')
+                if what in ('再來一局', '再打一次'):
+                    self.log('「%s」連按 8 次畫面都沒變，先等 1 分鐘（請截圖回報）' % what)
                     self.sleep(60)
                     continue
                 self.end_main('同一個按鈕「%s」連按 8 次畫面都沒變，主線循環停止（請截圖回報）' % what)

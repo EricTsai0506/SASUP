@@ -18,7 +18,7 @@ import updater
 import licensing
 
 APP_TITLE = 'SABOT'
-VERSION = '1.0.5'
+VERSION = '1.0.6'
 DEFAULT_PORT = 9339          # RoBot 用的是 9229；兩個程式要用不同的連接埠才不會互相搶瀏覽器
 RO_PORT = 9229
 EDGE_PORT = 9340             # Edge 用另一個連接埠，Chrome 和 Edge 的遊戲視窗才能同時開
@@ -375,7 +375,7 @@ class App:
         self.quest_status = ttk.Label(qrow, text='未執行')
         self.quest_status.pack(side='left', padx=4)
         self.again_var = tk.BooleanVar(value=self.again_on)
-        ttk.Checkbutton(qf, text='每場遊戲結束時自動按「再來一局」（勾選時不回村莊）', variable=self.again_var,
+        ttk.Checkbutton(qf, text='每場遊戲結束時自動按「再來一局／再打一次」（勾選時不回村莊）', variable=self.again_var,
                         command=self.on_again_toggle).pack(anchor='w', pady=(8, 0))
 
         uf = ttk.LabelFrame(fr, text='線上更新（目前版本 v%s）' % VERSION, padding=8)
@@ -618,7 +618,7 @@ class App:
             if not self.again_on and not (self.main_on and port == self.main_port):
                 bot.stop()
         if self.again_on:
-            self.add_log('已勾選：每場遊戲結束時自動按「再來一局」（開著的遊戲視窗都會動作）')
+            self.add_log('已勾選：每場遊戲結束時自動按「再來一局」或「再打一次」（開著的遊戲視窗都會動作）')
         else:
             self.add_log('已取消：每場結束不再自動按「再來一局」')
         self.refresh_auto_ui()
