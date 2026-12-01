@@ -18,9 +18,10 @@ import updater
 import licensing
 
 APP_TITLE = 'SABOT'
-VERSION = '1.0.4'
+VERSION = '1.0.5'
 DEFAULT_PORT = 9339          # RoBot 用的是 9229；兩個程式要用不同的連接埠才不會互相搶瀏覽器
 RO_PORT = 9229
+EDGE_PORT = 9340             # Edge 用另一個連接埠，Chrome 和 Edge 的遊戲視窗才能同時開
 DISCORD_URL = 'https://discord.gg/HsUFaePnXF'
 BASE_DIR = updater.BASE_DIR
 CONFIG_PATH = os.path.join(BASE_DIR, 'bot_config.json')
@@ -30,6 +31,7 @@ DEFAULT_CONFIG = {
     'browser': {
         'url': 'https://www.sa-survivors.com/survivors/',
         'port': DEFAULT_PORT,
+        'edge_port': EDGE_PORT,
         'kind': 'chrome',
         'chrome_path': '',
         'edge_path': '',
@@ -95,6 +97,14 @@ def load_config():
         port = 0
     if port in (0, RO_PORT):
         cfg['browser']['port'] = DEFAULT_PORT
+        cfg['_port_migrated'] = True
+    # Edge 的連接埠不能和 Chrome 的或 RoBot 的一樣
+    try:
+        eport = int(cfg['browser'].get('edge_port') or 0)
+    except (TypeError, ValueError):
+        eport = 0
+    if eport in (0, RO_PORT, int(cfg['browser']['port'])):
+        cfg['browser']['edge_port'] = EDGE_PORT if int(cfg['browser']['port']) != EDGE_PORT else EDGE_PORT + 1
         cfg['_port_migrated'] = True
     repo = str(cfg['update'].get('repo') or '').strip()
     if not repo or repo.lower() == 'erictsai0506/rosup':
@@ -189,12 +199,20 @@ def launch_browser(kind, exe, url, port, profile_dir, size, log):
     return False
 
 
+def port_for(cfg, kind):
+    """每種瀏覽器各用一個連接埠：Chrome 用 port、Edge 用 edge_port"""
+    bc = cfg['browser']
+    if kind == 'edge':
+        return int(bc.get('edge_port', EDGE_PORT))
+    return int(bc.get('port', DEFAULT_PORT))
+
+
 def open_game_browser(cfg, log):
     """依設定開啟遊戲用的瀏覽器；回傳 (成功?, port, 是不是這次才開的)"""
     bc = cfg['browser']
     kind = browser_kind(cfg)
     b = BROWSERS[kind]
-    port = int(bc.get('port', DEFAULT_PORT))
+    port = port_for(cfg, kind)
     fresh = not port_alive(port)
     exe = find_browser(kind, bc.get(b['path_key'], ''))
     size = bc.get('window_size') or [1280, 960]
@@ -301,8 +319,9 @@ class App:
         if self.cfg.pop('_port_migrated', False):
             save_config(self.cfg)
         self.lic = None
-        self.keeper = None
-        self.bot = None
+        self.keepers = {}            # port -> FocusKeeper（Chrome、Edge 各一個）
+        self.bots = {}               # port -> QuestBot
+        self.main_port = None        # 主線循環跑在哪一個視窗
         self.main_on = False
         self.again_on = bool(self.cfg['auto'].get('again', False))
         self.bot_starting = False
@@ -461,6 +480,14 @@ class App:
         win.grab_set()
 
     # ----- 開啟瀏覽器 -----
+    def ports(self):
+        """{port: 瀏覽器簡稱}，Chrome 和 Edge 各一個"""
+        return {port_for(self.cfg, k): BROWSERS[k]['short'] for k in ('chrome', 'edge')}
+
+    def log_for(self, port):
+        tag = '[%s] ' % self.ports().get(port, str(port))
+        return lambda text: self.add_log(tag + str(text))
+
     def open_game_edge(self):
         r = self.refresh_license()
         if not r.get('ok'):
@@ -469,7 +496,6 @@ class App:
         if self.opening:
             return
         self.opening = True
-        b = self.cfg['browser']
         keep = bool(self.keep_var.get())
 
         def work():
@@ -485,50 +511,60 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     # ----- 自動操作：主線循環、每場結束按「再來一局」 -----
+    def alive_bots(self):
+        return {p: b for p, b in list(self.bots.items()) if b.is_alive()}
+
     def quest_running(self):
-        return bool(self.bot and self.bot.is_alive())
+        return bool(self.alive_bots())
 
     def refresh_auto_ui(self):
         def f():
-            alive = self.quest_running()
+            n = len(self.alive_bots())
             busy = self.main_on
             self.quest_btn.configure(state='disabled' if busy else 'normal')
             self.quest_stop_btn.configure(state='normal' if busy else 'disabled')
             if self.main_on:
-                txt = '● 主線執行中' + ('（結束時按再來一局）' if self.again_on else '')
-            elif self.again_on and alive:
-                txt = '● 等每場結束按「再來一局」'
+                txt = '● 主線執行中（%s）' % self.ports().get(self.main_port, '')
+                if self.again_on:
+                    txt += '＋再來一局'
+            elif self.again_on and n:
+                txt = '● 等每場結束按「再來一局」' + ('（%d 個視窗）' % n if n > 1 else '')
             elif self.again_on:
                 txt = '等遊戲視窗開啟…'
             else:
                 txt = '未執行'
-            self.quest_status.configure(text=txt, foreground='#1a7f37' if (alive or self.main_on) else '')
+            self.quest_status.configure(text=txt, foreground='#1a7f37' if (n or self.main_on) else '')
         self.root.after(0, f)
 
-    def _on_bot_done(self):
-        self.main_on = False
+    def _on_bot_done(self, port):
+        if port == self.main_port:
+            self.main_on = False
         self.refresh_auto_ui()
 
-    def _on_main_stop(self):
-        self.main_on = False
+    def _on_main_stop(self, port):
+        if port == self.main_port:
+            self.main_on = False
         self.refresh_auto_ui()
 
     def _start_bot(self, port):
-        """（在背景執行緒呼叫）bot 還沒在跑就開一個；已經在跑就只更新開關"""
-        if self.quest_running():
-            self.bot.auto_again = self.again_on
-            if self.main_on and not self.bot.main_quest:
-                self.bot.start_main()
+        """（在背景執行緒呼叫）這個視窗的 bot 還沒在跑就開一個；已經在跑就只更新開關"""
+        want_main = self.main_on and port == self.main_port
+        bot = self.bots.get(port)
+        if bot and bot.is_alive():
+            bot.auto_again = self.again_on
+            if want_main and not bot.main_quest:
+                bot.start_main()
             return True
         try:
             import sa_quest
         except Exception as e:
             self.add_log('自動操作載入失敗：%s' % e)
             return False
-        self.bot = sa_quest.QuestBot(port, self.add_log, on_done=self._on_bot_done,
-                                     main_quest=self.main_on, auto_again=self.again_on,
-                                     on_main_stop=self._on_main_stop)
-        self.bot.start()
+        bot = sa_quest.QuestBot(port, self.log_for(port), on_done=lambda: self._on_bot_done(port),
+                                main_quest=want_main, auto_again=self.again_on,
+                                on_main_stop=lambda: self._on_main_stop(port))
+        self.bots[port] = bot
+        bot.start()
         return True
 
     def start_quest(self):
@@ -540,6 +576,7 @@ class App:
             return
         self.opening = True
         self.main_on = True
+        self.main_port = port_for(self.cfg, browser_kind(self.cfg))
         self.refresh_auto_ui()
 
         def work():
@@ -564,10 +601,11 @@ class App:
 
     def stop_quest(self):
         self.main_on = False
-        if self.bot:
-            self.bot.main_quest = False
+        bot = self.bots.get(self.main_port)
+        if bot:
+            bot.main_quest = False
             if not self.again_on:
-                self.bot.stop()
+                bot.stop()
             self.add_log('停止主線循環' + ('（仍會在每場結束時按「再來一局」）' if self.again_on else '…'))
         self.refresh_auto_ui()
 
@@ -575,32 +613,40 @@ class App:
         self.again_on = bool(self.again_var.get())
         self.cfg['auto']['again'] = self.again_on
         save_config(self.cfg)
-        if self.bot and self.bot.is_alive():
-            self.bot.auto_again = self.again_on
-            if not self.again_on and not self.main_on:
-                self.bot.stop()
+        for port, bot in self.alive_bots().items():
+            bot.auto_again = self.again_on
+            if not self.again_on and not (self.main_on and port == self.main_port):
+                bot.stop()
         if self.again_on:
-            self.add_log('已勾選：每場遊戲結束時自動按「再來一局」' + ('' if self.quest_running() else '（遊戲視窗開著時才會動作）'))
+            self.add_log('已勾選：每場遊戲結束時自動按「再來一局」（開著的遊戲視窗都會動作）')
         else:
             self.add_log('已取消：每場結束不再自動按「再來一局」')
         self.refresh_auto_ui()
 
     def auto_tick(self):
-        """每 3 秒檢查一次，遊戲視窗開著的時候：
+        """每 3 秒檢查一次。Chrome 和 Edge 的遊戲視窗各看各的，開著的時候：
         ・有勾「不讓遊戲自己暫停」但保持焦點沒在跑 → 開起來
         ・有勾「再來一局」但自動操作沒在跑 → 開起來"""
         try:
             lic_ok = bool((self.lic or {}).get('ok'))
             idle = not self.bot_starting and not self.opening and not self.updating
-            need_bot = self.again_on and not self.quest_running()
-            need_keeper = bool(self.cfg['browser'].get('keep_focus', True)) and not (self.keeper and self.keeper.is_alive())
-            if lic_ok and idle and (need_bot or need_keeper):
+            keep = bool(self.cfg['browser'].get('keep_focus', True))
+            todo = []
+            for port in self.ports():
+                bot = self.bots.get(port)
+                kp = self.keepers.get(port)
+                need_bot = self.again_on and not (bot and bot.is_alive())
+                need_keeper = keep and not (kp and kp.is_alive())
+                if need_bot or need_keeper:
+                    todo.append((port, need_bot, need_keeper))
+            if lic_ok and idle and todo:
                 self.bot_starting = True
-                port = int(self.cfg['browser'].get('port', DEFAULT_PORT))
 
                 def work():
                     try:
-                        if port_alive(port):
+                        for port, need_bot, need_keeper in todo:
+                            if not port_alive(port):
+                                continue
                             if need_keeper:
                                 self.start_keeper(port)
                             if need_bot:
@@ -618,23 +664,32 @@ class App:
         self.root.after(3000, self.auto_tick)
 
     def start_keeper(self, port):
-        if self.keeper and self.keeper.is_alive():
+        kp = self.keepers.get(port)
+        if kp and kp.is_alive():
             return
-        self.keeper = FocusKeeper(port, self.add_log)
-        self.keeper.start()
+        kp = FocusKeeper(port, self.log_for(port))
+        self.keepers[port] = kp
+        kp.start()
 
     def on_keep_toggle(self):
         keep = bool(self.keep_var.get())
         self.cfg['browser']['keep_focus'] = keep
         save_config(self.cfg)
-        port = int(self.cfg['browser'].get('port', DEFAULT_PORT))
         if keep:
             if (self.lic or {}).get('ok'):
-                threading.Thread(target=lambda: port_alive(port) and self.start_keeper(port), daemon=True).start()
-        elif self.keeper:
-            self.keeper.stop()
-            self.keeper = None
-            self.add_log('已取消保持焦點')
+                def work():
+                    for port in self.ports():
+                        if port_alive(port):
+                            self.start_keeper(port)
+                threading.Thread(target=work, daemon=True).start()
+        else:
+            had = False
+            for kp in self.keepers.values():
+                had = had or kp.is_alive()
+                kp.stop()
+            self.keepers = {}
+            if had:
+                self.add_log('已取消保持焦點')
 
     def on_kind_change(self, _evt=None):
         name = self.kind_var.get()
@@ -643,7 +698,7 @@ class App:
             return
         self.cfg['browser']['kind'] = kind
         save_config(self.cfg)
-        self.add_log('遊戲改用 %s 開啟（登入資料和另一個瀏覽器是分開的，第一次要重新登入）' % name)
+        self.add_log('「開啟遊戲」改用 %s（登入資料和另一個瀏覽器是分開的；另一個瀏覽器的遊戲視窗可以繼續開著）' % name)
 
     def open_discord(self):
         try:
@@ -720,8 +775,10 @@ class App:
         if self.quest_running():                     # 更新前先把自動操作停掉
             self.main_on = False
             self.updating = True
-            self.bot.stop()
-            self.bot.join(5)
+            for bot in self.alive_bots().values():
+                bot.stop()
+            for bot in list(self.bots.values()):
+                bot.join(5)
             self.updating = False
         if not updater.can_write():
             messagebox.showwarning(
@@ -769,11 +826,12 @@ class App:
 
     def on_close(self):
         try:
-            if self.keeper:
-                self.keeper.stop()
-            if self.bot:
-                self.bot.stop()
-                self.bot.join(2)
+            for kp in self.keepers.values():
+                kp.stop()
+            for bot in self.bots.values():
+                bot.stop()
+            for bot in self.bots.values():
+                bot.join(2)
         except Exception:
             pass
         self.root.destroy()

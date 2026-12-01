@@ -3,6 +3,7 @@
     "kind": "chrome",
     "url": "https://www.sa-survivors.com/survivors/",
     "port": 9339,
+    "edge_port": 9340,
     "chrome_path": "",
     "edge_path": "",
     "window_size": [

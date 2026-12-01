@@ -24,6 +24,7 @@ URL_HINT = 'sa-survivors'
 
 _engine = None
 _engine_lock = threading.Lock()
+_ocr_lock = threading.Lock()
 
 
 def _limit_threads(log):
@@ -75,7 +76,8 @@ class Item:
 
 def read_screen(engine, img, min_score=0.4):
     H, W = img.shape[:2]
-    res, _ = engine(img)
+    with _ocr_lock:                  # 兩個遊戲視窗共用同一個辨識引擎，一次只讓一個用
+        res, _ = engine(img)
     items = []
     for box, text, score in (res or []):
         try:
